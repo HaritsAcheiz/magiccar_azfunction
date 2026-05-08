@@ -1,0 +1,19 @@
+# DO NOT include azure-functions-worker in this file
+# The Python Worker is managed by Azure Functions platform
+# Manually managing azure-functions-worker may cause unexpected issues
+
+azure-functions
+pandas
+pyarrow
+deltalake
+fsspec[adls]
+adlfs
+httpx
+python-dotenv
+tqdm
+psutil
+asyncio-contextmanager
+asyncio
+openai
+typing-extensions
+numpy

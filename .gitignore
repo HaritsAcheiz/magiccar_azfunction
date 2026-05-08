@@ -1,0 +1,16 @@
+*.env
+.venv/
+__pycache__/
+*.pyc
+*.pyo
+*.pyd
+.python_package/
+.gemini/
+logs/
+GEMINI.md
+local.settings.json
+*.log
+*.bak
+.diagnostic_venv/
+test_transform.py
+logicapps-magiccars-data-automation/
