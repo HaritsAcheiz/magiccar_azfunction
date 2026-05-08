@@ -330,99 +330,74 @@ async def process_generate_desc_delta(
                                   chunk_size: int = 500) -> pd.DataFrame:
     """
     Read data from Delta table, process descriptions using Azure OpenAI, and write back to Delta table.
-    
-    Args:
-        input_path: Path to the input Delta table
-        output_column: Name of the column to store generated descriptions (default: 'Body (HTML)')
-        status_column: Name of the column to store generation status (default: 'genDesc_Status')
-        batch_size: Process in batches to avoid rate limits (default: 25)
-        delay: Delay between batches in seconds (default: 4)
-        update_key: Column to use as unique identifier (default: 'Handle')
-        chunk_size: Process and save in chunks of this size (default: 500)
-        
-    Returns:
-        DataFrame with generated descriptions and status columns
     """
     try:
-        input_df = azs.read_delta_table(input_path)
+        # Optimization: Only load columns needed for description generation and deduplication
+        input_df = azs.read_delta_table(input_path, columns=['Handle', 'Title', 'Body (HTML)', 'genDesc_Status'])
         
+        if input_df is None:
+            logging.error(f"Delta table at {input_path} could not be read or is empty.")
+            return pd.DataFrame()
+
         input_df = input_df.dropna(how='all')
         logging.info(f"Read {len(input_df)} rows from storage")
         
-        if status_column in input_df.columns:
-            rows_to_process = input_df[input_df[status_column] != 'Success'].copy()
-            already_successful = input_df[input_df[status_column] == 'Success'].copy()
-            logging.info(f"Found {len(already_successful)} already successful rows, will process {len(rows_to_process)} rows")
-            
-            if len(rows_to_process) == 0:
-                logging.info("All rows already successfully processed!")
-                return input_df
-        else:
-            rows_to_process = input_df.copy()
-            already_successful = pd.DataFrame()
-            logging.info(f"Status column '{status_column}' not found, will process all {len(rows_to_process)} rows")
+        # Filter for ONLY items that need processing
+        rows_to_process = input_df[input_df[status_column] != 'Success'].copy()
+        logging.info(f"Found {len(input_df) - len(rows_to_process)} already successful rows, will process {len(rows_to_process)} rows")
         
-        if len(rows_to_process) > 0:
-            # Process in chunks of chunk_size
-            total_chunks = (len(rows_to_process) + chunk_size - 1) // chunk_size
-            total_processed = 0
-            
-            logging.info(f"Processing {len(rows_to_process)} records in {total_chunks} chunks of {chunk_size}")
-            
-            for chunk_num, i in enumerate(range(0, len(rows_to_process), chunk_size), 1):
-                chunk_start_time = asyncio.get_event_loop().time()
-                chunk = rows_to_process.iloc[i:i+chunk_size]
-                
-                logging.info(f"Processing chunk {chunk_num}/{total_chunks} ({len(chunk)} records)")
-                
-                # Process descriptions for this chunk
-                processed_chunk = await process_dataframe_descriptions(
-                    chunk,
-                    output_column=output_column,
-                    status_column=status_column,
-                    batch_size=batch_size,
-                    delay=delay,
-                    update_key=update_key
-                )
-                
-                # Upload this chunk to Delta Table
-                logging.info(f"Uploading chunk {chunk_num} results to Delta Table")
-                azs.upsert_delta_table(
-                    processed_chunk,
-                    input_path,
-                    convert_to_str=False,
-                    mode='append'
-                )
-                
-                total_processed += len(chunk)
-                chunk_elapsed = asyncio.get_event_loop().time() - chunk_start_time
-                
-                logging.info(f"Chunk {chunk_num} completed in {chunk_elapsed:.2f}s. Total processed: {total_processed}/{len(rows_to_process)}")
-                
-                # Print chunk summary
-                if status_column in processed_chunk.columns:
-                    status_counts = processed_chunk[status_column].value_counts()
-                    logging.info(f"Chunk {chunk_num} results: {status_counts.to_dict()}")
-                
-                # Optional: Add a small delay between chunks to avoid overloading
-                if chunk_num < total_chunks:
-                    await asyncio.sleep(2)
-            
-            # Return combined results
-            if len(already_successful) > 0:
-                # Re-read the table to get all results
-                result_df = azs.read_delta_table(input_path)
-            else:
-                result_df = input_df  # This will be updated in the delta table
-        else:
-            result_df = input_df
+        if len(rows_to_process) == 0:
+            logging.info("All rows already successfully processed!")
+            return input_df
         
+        # Process in chunks of chunk_size
+        total_chunks = (len(rows_to_process) + chunk_size - 1) // chunk_size
+        total_processed = 0
+        
+        logging.info(f"Processing {len(rows_to_process)} records in {total_chunks} chunks of {chunk_size}")
+        
+        for chunk_num, i in enumerate(range(0, len(rows_to_process), chunk_size), 1):
+            chunk_start_time = asyncio.get_event_loop().time()
+            chunk = rows_to_process.iloc[i:i+chunk_size]
+            
+            logging.info(f"Processing chunk {chunk_num}/{total_chunks} ({len(chunk)} records)")
+            
+            # Process descriptions for this chunk
+            processed_chunk = await process_dataframe_descriptions(
+                chunk,
+                output_column=output_column,
+                status_column=status_column,
+                batch_size=batch_size,
+                delay=delay,
+                update_key=update_key
+            )
+            
+            # Upload this chunk to Delta Table
+            logging.info(f"Uploading chunk {chunk_num} results to Delta Table")
+            azs.upsert_delta_table(
+                processed_chunk,
+                input_path,
+                convert_to_str=False,
+                mode='append'
+            )
+            
+            total_processed += len(chunk)
+            chunk_elapsed = asyncio.get_event_loop().time() - chunk_start_time
+            
+            logging.info(f"Chunk {chunk_num} completed in {chunk_elapsed:.2f}s. Total processed: {total_processed}/{len(rows_to_process)}")
+            
+            # Print chunk summary
+            if status_column in processed_chunk.columns:
+                status_counts = processed_chunk[status_column].value_counts()
+                logging.info(f"Chunk {chunk_num} results: {status_counts.to_dict()}")
+            
+            # Optional: Add a small delay between chunks to avoid overloading
+            if chunk_num < total_chunks:
+                await asyncio.sleep(2)
+        
+        # We return the processed subset for reference
+        result_df = rows_to_process
         logging.info(f"Successfully processed all chunks")
-        
-        if status_column in result_df.columns:
-            status_counts = result_df[status_column].value_counts()
-            print("\nOverall Processing Summary:")
-            print(status_counts)
         
     except Exception as e:
         logging.error(f"Error in process_generate_desc_delta: {e}")

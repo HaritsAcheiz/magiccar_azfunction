@@ -14,3 +14,5 @@ local.settings.json
 .diagnostic_venv/
 test_transform.py
 logicapps-magiccars-data-automation/
+unknown/
+

@@ -354,25 +354,27 @@ async def generate_title():
         logger.info("Authenticating with Storage")
 
         logger.info("Loading raw Shopify data from Storage")
-        df_raw_detail = azs.read_delta_table(raw_detail_path)
+        # Optimization: Only load columns needed for title generation
+        df_raw_detail = azs.read_delta_table(raw_detail_path, columns=['Handle', 'Title', 'Body (HTML)'])
+        if df_raw_detail is None:
+            logger.info("No raw detail data found. Exiting.")
+            return
         logger.info(f"Loaded {len(df_raw_detail)} rows from raw data")
         
         df_ai_generated = df_raw_detail[['Handle', 'Title','Body (HTML)']]
         df_ai_generated = df_ai_generated.drop_duplicates(subset=['Handle', 'Title', 'Body (HTML)'], keep='first')
         logger.info(f"After deduplication: {len(df_ai_generated)} unique rows")
         
-        logger.info(f"Processing sample of {len(df_ai_generated)} rows")
-        
-        logger.info("Loading existing GenAI data")
-        df_genai = azs.read_delta_table(genai_path)
+        logger.info("Loading existing GenAI data for deduplication")
+        # Optimization: Only load status and handle for deduplication
+        df_genai = azs.read_delta_table(genai_path, columns=['Handle', 'genTitle_Status'])
         if df_genai is None:
             logger.error("No GenAI data found, creating new DataFrame")
             x = df_ai_generated
         else:
-            df_genai = df_genai[df_genai['genTitle_Status'] == 'Success']
-            logger.info(f"Found {len(df_genai)} existing successful records")
-            mask_df1 = ~df_ai_generated['Handle'].isin(df_genai['Handle'])
-            x = df_ai_generated[mask_df1]
+            successful_handles = set(df_genai[df_genai['genTitle_Status'] == 'Success']['Handle'].unique())
+            logger.info(f"Found {len(successful_handles)} existing successful records")
+            x = df_ai_generated[~df_ai_generated['Handle'].isin(successful_handles)].copy()
        
         logger.info(f"New records to process: {len(x)}")
         
@@ -391,7 +393,7 @@ async def generate_title():
             chunk_start_time = time.time()
             chunk = x.iloc[i:i+chunk_size]
             
-            logger.info(f"Processing chunk {chunk_num}/{total_chunks} ({len(chunk)} records)")
+            logger.info(f"Processing chunk {chunk_num}/{total_chunks} ({len(chunk)} items)")
             
             # Process titles with error handling and status tracking
             chunk_result = await process_titles_async(
@@ -402,14 +404,16 @@ async def generate_title():
                 delay=0.1
             )
             
-            chunk_result = chunk_result.assign(genDesc_Status='Failed')
+            # Initialize description status for new entries
+            chunk_result = chunk_result.assign(genDesc_Status='Pending')
             
             # Upload this chunk to Delta Table
             logger.info(f"Uploading chunk {chunk_num} results to Delta Table")
             azs.upsert_delta_table(
                 df=chunk_result, 
                 target_path=genai_path, 
-                mode='append'
+                mode='append',
+                convert_to_str=False
             )
             
             total_processed += len(chunk)

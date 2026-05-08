@@ -720,6 +720,9 @@ def main():
     df_merged = df_merged.drop_duplicates(subset=['itemId'])
     final = transform_data(df_merged)
     
+    # Optimization: Drop index to prevent __index_level_0__ schema conflicts
+    final = final.reset_index(drop=True)
+    
     del df_merged
     gc.collect()
 
